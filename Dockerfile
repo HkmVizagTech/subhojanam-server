@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y \
 # Only add memory optimization
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
     PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
-    NODE_OPTIONS="--max-old-space-size=1024"
+    NODE_OPTIONS="--max-old-space-size=384"
 
 # DON'T add non-root user
 # DON'T add XDG variables

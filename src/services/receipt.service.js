@@ -8,8 +8,27 @@ const { istDateDDMMYYYY, istYear } = require("../config/timezone");
 const numberToWords = require("number-to-words");
 
 let sharedBrowser = null;
+let launching = null;
+let activePages = 0;
+let idleTimer = null;
+
+// Chromium idles at several hundred MB, which Railway bills for around the
+// clock. Keep it warm for a burst of receipts, then close it when unused.
+const BROWSER_IDLE_MS = 60 * 1000;
+
+const scheduleIdleClose = () => {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(async () => {
+    if (activePages > 0 || !sharedBrowser) return;
+    const b = sharedBrowser;
+    sharedBrowser = null;
+    try { await b.close(); } catch {}
+  }, BROWSER_IDLE_MS);
+  idleTimer.unref?.();
+};
 
 const getBrowser = async () => {
+  clearTimeout(idleTimer);
   if (sharedBrowser) {
     try {
       await sharedBrowser.version();
@@ -18,28 +37,36 @@ const getBrowser = async () => {
       sharedBrowser = null;
     }
   }
-  sharedBrowser = await puppeteer.launch({
-    headless: true,
-    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || "/usr/bin/chromium",
-    args: [
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-      "--disable-dev-shm-usage",
-      "--disable-gpu",
-      "--disable-software-rasterizer",
-      "--disable-extensions",
-      "--disable-crash-reporter",
-      "--crash-dumps-dir=/tmp",
-    ],
-  });
-  return sharedBrowser;
+  if (!launching) {
+    launching = puppeteer
+      .launch({
+        headless: true,
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || "/usr/bin/chromium",
+        args: [
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-gpu",
+          "--disable-software-rasterizer",
+          "--disable-extensions",
+          "--disable-crash-reporter",
+          "--crash-dumps-dir=/tmp",
+        ],
+      })
+      .then((b) => { sharedBrowser = b; return b; })
+      .finally(() => { launching = null; });
+  }
+  return launching;
 };
 
 const generatePDF = async (html, filePath) => {
   // Try up to 2 times — on failure, reset browser and retry once
   for (let attempt = 1; attempt <= 2; attempt++) {
     let page = null;
+    let counted = false;
     try {
+      activePages++;
+      counted = true;
       const browser = await getBrowser();
       page = await browser.newPage();
       await page.setContent(html, { waitUntil: "networkidle0", timeout: 30000 });
@@ -58,6 +85,8 @@ const generatePDF = async (html, filePath) => {
       if (attempt === 2) throw err; // rethrow on second failure
     } finally {
       try { await page?.close(); } catch {}
+      if (counted) activePages--;
+      if (activePages === 0) scheduleIdleClose();
     }
   }
 };
