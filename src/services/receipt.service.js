@@ -1,4 +1,5 @@
-const puppeteer = require("puppeteer");
+// puppeteer is loaded on first use (see getBrowser) so its ~15 MB is not held by a server that
+// has not made a receipt yet.
 const ejs = require("ejs");
 const fs = require("fs");
 const path = require("path");
@@ -38,7 +39,7 @@ const getBrowser = async () => {
     }
   }
   if (!launching) {
-    launching = puppeteer
+    launching = require("puppeteer")
       .launch({
         headless: true,
         executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || "/usr/bin/chromium",
