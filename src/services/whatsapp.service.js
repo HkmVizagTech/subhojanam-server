@@ -2,8 +2,44 @@ const axios = require("axios");
 const FormData = require("form-data");
 const fs = require("fs");
 require("dotenv").config();
+const omni = require("./omni.service");
+
+// Every message goes through Omni Suite while OMNIO_API_KEY is set (WA_PROVIDER=flaxxa puts the old route back). If Omni
+// refuses one - a template it does not have, an empty wallet, an outage - and FLAXXA_TOKEN is still set, that message
+// goes by Flaxxa instead. Returns null when the caller should use Flaxxa.
+async function viaOmni(label, send) {
+  if (!omni.omniOn()) return null;
+  try {
+    return await send();
+  } catch (e) {
+    if (!process.env.FLAXXA_TOKEN) throw e;
+    console.warn(`[whatsapp] Omni failed for ${label}, sending by Flaxxa instead: ${String((e && e.message) || e).slice(0, 200)}`);
+    return null;
+  }
+}
+const omniTpl = (label, phone, name, variables, headerMedia) =>
+  viaOmni(label, () => omni.omniSendTemplate({ phone: omni.toWaNumber(phone), name, variables: variables.map(String), headerMedia }));
+
+const PENDING_HEADER_URL = process.env.PENDING_HEADER_IMAGE_URL || "https://storage.googleapis.com/subhojanam/Avail%2080G%20Exemption%20(1).jpg";
+let pendingHeader = null;
 
 const sendPendingWhatsapp = async (phone, donorName, amount) => {
+  const o = await viaOmni("pending reminder", async () => {
+    // Meta could not pull the header picture straight from the storage link ("Media upload error"), so it goes up to
+    // Omni once and is reused.
+    if (!pendingHeader) {
+      const res = await fetch(PENDING_HEADER_URL, { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error(`header picture HTTP ${res.status}`);
+      pendingHeader = await omni.omniUpload(Buffer.from(await res.arrayBuffer()), "header.jpg", "image/jpeg");
+    }
+    return omni.omniSendTemplate({
+      phone: omni.toWaNumber(phone),
+      name: "subhojanam_seva_pending",
+      variables: [donorName, amount, "Annadana Seva", "Once completed, the amount will be allocated towards providing meals"].map(String),
+      headerMedia: pendingHeader,
+    });
+  });
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -103,6 +139,21 @@ const sendReceiptWhatsapp = async (
   amount,
   paymentType = "normal",
 ) => {
+  if (omni.omniOn()) {
+    const monthly = paymentType === "subscription";
+    // The monthly template has two fill-ins (name, amount); the one-off receipt has three.
+    const o = await viaOmni("receipt", async () => {
+      const media = await omni.omniUpload(fs.readFileSync(filePath), "Donation_Acknowledgment_Receipt.pdf", "application/pdf");
+      media.filename = "Donation_Acknowledgment_Receipt.pdf";
+      return omni.omniSendTemplate({
+        phone: omni.toWaNumber(phone),
+        name: monthly ? "andseva_monthly_success_reciept" : "common_donation_success_reciept",
+        variables: monthly ? [donorName, String(amount)] : [donorName, String(amount), "Annadana Seva"],
+        headerMedia: media,
+      });
+    });
+    if (o) return o;
+  }
   const form = new FormData();
 
   form.append("token", process.env.FLAXXA_TOKEN);
@@ -156,6 +207,8 @@ const sendReceiptWhatsapp = async (
 
 
 const sendPrasadamDispatchWhatsapp = async (phone, donorName, trackingNumber = "") => {
+  const o = await omniTpl("prasadam dispatch", phone, "prasadam_dispatch_notification", [donorName, trackingNumber || "Will be shared shortly"]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -179,6 +232,8 @@ const sendPrasadamDispatchWhatsapp = async (phone, donorName, trackingNumber = "
 };
 
 const sendBirthdayWishWhatsapp = async (phone, donorName) => {
+  const o = await omniTpl("birthday wish", phone, "birthday_wish_donation_ask", [donorName]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -199,6 +254,8 @@ const sendBirthdayWishWhatsapp = async (phone, donorName) => {
 };
 
 const sendAnniversaryWishWhatsapp = async (phone, donorName) => {
+  const o = await omniTpl("anniversary wish", phone, "anniversary_wish_donation_ask", [donorName]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -220,6 +277,8 @@ const sendAnniversaryWishWhatsapp = async (phone, donorName) => {
 
 // Birthday wish sent directly to the honoree (sevak) — {{1}} = sevakName
 const sendBirthdayWishToSevak = async (phone, sevakName) => {
+  const o = await omniTpl("birthday wish (sevak)", phone, "birthday_wish_to_sevak", [sevakName]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -236,6 +295,8 @@ const sendBirthdayWishToSevak = async (phone, sevakName) => {
 
 // Birthday wish sent to donor mentioning sevak name — {{1}} = donorName, {{2}} = sevakName
 const sendBirthdayWishToDonor = async (phone, donorName, sevakName) => {
+  const o = await omniTpl("birthday wish (donor)", phone, "birthday_wish_to_donor", [donorName, sevakName]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -258,6 +319,8 @@ const sendBirthdayWishToDonor = async (phone, donorName, sevakName) => {
 
 // Anniversary wish sent directly to the honoree (sevak) — {{1}} = sevakName
 const sendAnniversaryWishToSevak = async (phone, sevakName) => {
+  const o = await omniTpl("anniversary wish (sevak)", phone, "anniversary_wish_to_sevak", [sevakName]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -274,6 +337,8 @@ const sendAnniversaryWishToSevak = async (phone, sevakName) => {
 
 // Anniversary wish sent to donor mentioning sevak name — {{1}} = donorName, {{2}} = sevakName
 const sendAnniversaryWishToDonor = async (phone, donorName, sevakName) => {
+  const o = await omniTpl("anniversary wish (donor)", phone, "anniversary_wish_to_donor", [donorName, sevakName]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
@@ -315,6 +380,8 @@ module.exports = {
 const UTILITY_TEMPLATE_NAME = process.env.WAPI_UTILITY_TEMPLATE_NAME || "hkm_utility_notification";
 
 async function sendUtilityMessage(phone, messageText) {
+  const o = await omniTpl("utility message", phone, UTILITY_TEMPLATE_NAME, [messageText]);
+  if (o) return o;
   const response = await axios.post(
     "https://wapi.flaxxa.com/api/v1/sendtemplatemessage",
     {
